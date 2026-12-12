@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Mapa dos Avaliadores | Taquionica</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<style>
+*{box-sizing:border-box;margin:0}
+body{font:15px/1.4 system-ui,sans-serif;background:#0b1220;color:#e8eefc;height:100vh;display:flex;flex-direction:column}
+header{padding:12px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #1e2b45}
+header h1{font-size:17px}header b{color:#33d1ff}#resumo{margin-left:auto;color:#9fb0d0}
+button,input{font:inherit;border-radius:8px;border:1px solid #2b3b5e;background:#121c31;color:inherit;padding:8px 12px}
+button{cursor:pointer}button.ok{background:#0a6cff;border-color:#0a6cff;color:#fff}
+main{flex:1;display:flex;min-height:0}
+aside{width:300px;overflow:auto;border-right:1px solid #1e2b45}
+#mapa{flex:1;background:#121c31}
+.item{padding:12px 16px;border-bottom:1px solid #1e2b45;cursor:pointer}
+.item:hover{background:#121c31}.item small{color:#9fb0d0;display:block}
+.ponto{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;background:#6b7a99}
+.on{background:#2fd37a}
+#entrar{position:fixed;inset:0;background:#0b1220;display:flex;align-items:center;justify-content:center;z-index:2000}
+#entrar form{display:flex;flex-direction:column;gap:10px;width:280px}
+#erro,#aviso{color:#ffb454}
+[hidden]{display:none!important}
+@media(max-width:700px){main{flex-direction:column}aside{width:auto;max-height:35vh;order:2;border:0}}
+</style>
+</head>
+<body>
+<div id="entrar"><form id="form">
+  <h1>Mapa dos Avaliadores</h1>
+  <input id="senha" type="password" placeholder="Senha" autocomplete="current-password" required>
+  <button class="ok">Entrar</button>
+  <p id="erro"></p>
+</form></div>
+<header><h1><b>Taquionica</b> · Avaliadores</h1><span id="aviso"></span><span id="resumo"></span></header>
+<main><aside id="lista"></aside><div id="mapa"></div></main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+const API = "https://script.google.com/macros/s/AKfycbyaQ4FCpjnkNqkquJr4vraJp0-xCvZoHL7u2ycWGJb0ccLY0vogSTiXJ7fbM0u3Ms5-mA/exec";                       // endereço .../exec do script de localização
+const ONLINE_MS = 70 * 60 * 1000;     // o aparelho avisa a cada 30 min
+const $ = id => document.getElementById(id);
+let senha = sessionStorage.getItem("senhaMapa") || "", mapa, camada, fixando = null, enquadrado = false;
+
+async function pedir(corpo) {
+  if (!API) throw new Error("Servidor ainda não configurado.");
+  // sem cabeçalho Content-Type: o Apps Script não responde a pré-consulta CORS
+  const r = await fetch(API, { method: "POST", body: JSON.stringify({ senha, ...corpo }) });
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.erro);
+  return j;
+}
+
+function quando(ms) {
+  const m = Math.round(ms / 60000);
+  if (m < 60) return "há " + m + " min";
+  if (m < 2880) return "há " + Math.round(m / 60) + " h";
+  return "há " + Math.round(m / 1440) + " dias";
+}
+
+function no(tag, texto, classe) {          // textContent: nomes vindos do aparelho não viram HTML
+  const e = document.createElement(tag);
+  if (texto) e.textContent = texto;
+  if (classe) e.className = classe;
+  return e;
+}
+
+async function carregar() {
+  const d = await pedir({ acao: "listar" });
+  sessionStorage.setItem("senhaMapa", senha);
+  $("entrar").hidden = true;
+  if (!mapa) {
+    mapa = L.map("mapa").setView([-21.18, -47.81], 5);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(mapa);
+    camada = L.layerGroup().addTo(mapa);
+    mapa.on("click", marcar);
+  }
+  mapa.invalidateSize();
+  camada.clearLayers();
+  $("lista").replaceChildren();
+  const pontos = [];
+  let online = 0;
+  d.aparelhos.sort((a, b) => b.visto - a.visto).forEach(a => {
+    const ligado = d.agora - a.visto < ONLINE_MS;
+    if (ligado) online++;
+    const nome = a.apelido || a.nome || "Avaliador " + a.id.slice(-4);
+    const local = a.lat === undefined ? "posição ainda não calculada"
+                : a.fonte === "manual" ? "posição marcada por você" + (a.moveu ? " · pode ter mudado de lugar" : "")
+                : "aproximada, raio de " + a.raio + " m";
+
+    const item = no("div", "", "item"), titulo = no("div");
+    titulo.append(no("span", "", "ponto" + (ligado ? " on" : "")), no("strong", nome));
+    const btn = no("button", "Corrigir posição");
+    btn.onclick = ev => {
+      ev.stopPropagation();
+      fixando = { id: a.id, nome };
+      $("aviso").textContent = "Clique no mapa onde está: " + nome;
+    };
+    item.append(titulo, no("small", a.modelo + " " + a.versao + " · " + a.id),
+                no("small", "visto " + quando(d.agora - a.visto) + " · " + local), btn);
+    $("lista").append(item);
+
+    if (a.lat === undefined) return;
+    const p = [a.lat, a.lng];
+    pontos.push(p);
+    if (a.raio > 0) L.circle(p, { radius: a.raio, weight: 1, color: "#0a6cff", fillOpacity: .08 }).addTo(camada);
+    const balao = no("div");
+    balao.append(no("strong", nome), no("div", "visto " + quando(d.agora - a.visto)), no("div", local));
+    const m = L.circleMarker(p, { radius: 8, weight: 2, color: "#fff", fillOpacity: 1,
+                                  fillColor: ligado ? "#2fd37a" : "#6b7a99" }).bindPopup(balao).addTo(camada);
+    item.onclick = () => { mapa.setView(p, 17); m.openPopup(); };
+  });
+  $("resumo").textContent = d.aparelhos.length + " aparelho(s) · " + online + " online";
+  if (!enquadrado && pontos.length) { mapa.fitBounds(pontos, { maxZoom: 16, padding: [40, 40] }); enquadrado = true; }
+}
+
+async function marcar(ev) {
+  if (!fixando) return;
+  const alvo = fixando;
+  fixando = null;
+  const apelido = prompt("Nome deste local (ex.: cliente e balcão):", alvo.nome);
+  $("aviso").textContent = "";
+  if (apelido === null) return;
+  try {
+    await pedir({ acao: "fixar", id: alvo.id, lat: ev.latlng.lat, lng: ev.latlng.lng, apelido });
+    await carregar();
+  } catch (e) { $("aviso").textContent = e.message; }
+}
+
+function falhou(e) { $("erro").textContent = e.message; $("entrar").hidden = false; }
+$("form").onsubmit = ev => { ev.preventDefault(); senha = $("senha").value; $("erro").textContent = ""; carregar().catch(falhou); };
+if (senha) carregar().catch(falhou);
+setInterval(() => { if ($("entrar").hidden && !fixando) carregar().catch(e => $("aviso").textContent = e.message); }, 60000);
+</script>
+</body>
+</html>
