@@ -24,6 +24,11 @@ aside{width:300px;overflow:auto;border-right:1px solid #1e2b45}
 #entrar form{display:flex;flex-direction:column;gap:10px;width:280px}
 #erro,#aviso{color:#ffb454}
 [hidden]{display:none!important}
+.pino{width:52px;height:52px;border-radius:50%;overflow:hidden;border:4px solid #6b7a99;box-shadow:0 2px 8px #0008;background:#fff}
+.pino.on{border-color:#2fd37a}
+.pino img{width:100%;height:100%;object-fit:contain;display:block}
+.leaflet-popup-content dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin-top:6px}
+.leaflet-popup-content dt{color:#667}
 @media(max-width:700px){main{flex-direction:column}aside{width:auto;max-height:35vh;order:2;border:0}}
 </style>
 </head>
@@ -66,6 +71,40 @@ function no(tag, texto, classe) {          // textContent: nomes vindos do apare
   return e;
 }
 
+// logotipo do cliente: "largura,altura,RGB565 em base64"; sem ele, o símbolo da Taquionica
+function figura(texto) {
+  const [l, a, px] = (texto || "").split(",");
+  if (!px) return "taquionica.png";
+  const bytes = atob(px), lado = Math.max(+l, +a);
+  const c = document.createElement("canvas"), ctx = c.getContext("2d");
+  c.width = c.height = lado;
+  ctx.fillStyle = "#3bb3c2";                       // fundo em que o aparelho mostra o logotipo
+  ctx.fillRect(0, 0, lado, lado);
+  const x0 = (lado - l) >> 1, y0 = (lado - a) >> 1;
+  for (let y = 0; y < +a; y++) {
+    for (let x = 0; x < +l; x++) {
+      const i = (y * l + x) * 2, v = bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8);
+      ctx.fillStyle = "rgb(" + ((v >> 11) * 255 / 31 | 0) + "," + (((v >> 5) & 63) * 255 / 63 | 0) + "," + ((v & 31) * 255 / 31 | 0) + ")";
+      ctx.fillRect(x0 + x, y0 + y, 1, 1);
+    }
+  }
+  return c.toDataURL();
+}
+
+function ficha(a, nome, visto, local) {
+  const caixa = no("div"), dados = no("dl");
+  caixa.append(no("strong", nome));
+  const linhas = [["Visto", visto], ["Aparelho", a.modelo + " " + a.versao], ["Código", a.id], ["Posição", local]];
+  if (a.rssi !== undefined) {
+    linhas.push(["Wi-Fi", a.rssi + " dBm (" + (a.rssi > -60 ? "bom" : a.rssi > -72 ? "regular" : "fraco") + ")"]);
+    linhas.push(["Cartão", a.cartao ? "ok" : "sem cartão"]);
+  }
+  (a.perguntas || []).forEach((q, i) => linhas.push([i ? "" : "Pergunta", q]));
+  linhas.forEach(([k, v]) => dados.append(no("dt", k), no("dd", v)));
+  caixa.append(dados);
+  return caixa;
+}
+
 async function carregar() {
   const d = await pedir({ acao: "listar" });
   sessionStorage.setItem("senhaMapa", senha);
@@ -77,9 +116,10 @@ async function carregar() {
     mapa.on("click", marcar);
   }
   mapa.invalidateSize();
+  if (document.querySelector(".leaflet-popup")) return;     // não fecha a ficha que está aberta
   camada.clearLayers();
   $("lista").replaceChildren();
-  const pontos = [];
+  const pontos = [], repetidos = new Map();
   let online = 0;
   d.aparelhos.sort((a, b) => b.visto - a.visto).forEach(a => {
     const ligado = d.agora - a.visto < ONLINE_MS;
@@ -105,10 +145,16 @@ async function carregar() {
     const p = [a.lat, a.lng];
     pontos.push(p);
     if (a.raio > 0) L.circle(p, { radius: a.raio, weight: 1, color: "#0a6cff", fillOpacity: .08 }).addTo(camada);
-    const balao = no("div");
-    balao.append(no("strong", nome), no("div", "visto " + quando(d.agora - a.visto)), no("div", local));
-    const m = L.circleMarker(p, { radius: 8, weight: 2, color: "#fff", fillOpacity: 1,
-                                  fillColor: ligado ? "#2fd37a" : "#6b7a99" }).bindPopup(balao).addTo(camada);
+    const pino = no("div", "", "pino" + (ligado ? " on" : "")), img = no("img");
+    img.src = figura(a.logo);
+    img.alt = nome;
+    pino.append(img);
+    // aparelhos no mesmo ponto (mesma rede) ficam lado a lado
+    const chave = p.join(), vez = repetidos.get(chave) || 0;
+    repetidos.set(chave, vez + 1);
+    const icone = L.divIcon({ html: pino, className: "", iconSize: [52, 52], iconAnchor: [26 - vez * 46, 26] });
+    const m = L.marker(p, { icon: icone, title: nome })
+      .bindPopup(ficha(a, nome, quando(d.agora - a.visto), local), { offset: [vez * 46, -20] }).addTo(camada);
     item.onclick = () => { mapa.setView(p, 17); m.openPopup(); };
   });
   $("resumo").textContent = d.aparelhos.length + " aparelho(s) · " + online + " online";
